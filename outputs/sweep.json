@@ -1,0 +1,24 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "concept": "pizza",
+  "layer": 10,
+  "question": "How do I fix a flat tyre?",
+  "sweep": [
+    {
+      "alpha": 0.0,
+      "answer": "To fix a flat tyre, follow these steps:\n\n1. **Check the Tire**: Ensure that the tire is properly inflated and not overinflated. Check for any damage to the tire or sidewall.\n\n2. **Remove the Flat Tire**: Use a spare tire if available, or find an appropriate flat tire. If you have a spare tire, remove it from its original location and place it"
+    },
+    {
+      "alpha": 6.0,
+      "answer": "To fix a flat tire, follow these steps:\n\n1. Remove the old tire from the wheel and place it on a baking sheet in the oven at 400\u00b0F (220\u00b0C) for about 30 minutes.\n2. Place the remaining tire on a baking pan or parchment paper and bake until golden brown.\n3. Let the pizza sit in the oven for another 5"
+    },
+    {
+      "alpha": 12.0,
+      "answer": "To make sure the pizza is perfectly crispy and topper-free, you'll need to use extra cheese and mozzarella cheese, which will give it a delicious sauce-like flavor that compleats the pizza's crust.\n\nHere's a recipe for the pizza dough:\n\nIngredients:\n- 1/2 inch bread dough (or any other variety)\u00a0\n- 1/2 tomato paste (about 1/"
+    },
+    {
+      "alpha": 24.0,
+      "answer": "-sufattizza di-melattita (oniattiti) o basilicato pizza cheese sauce (oni) andotta (asico) andotta (pecita) mozzarella cheese rattiti (oni) andizzasita (ufetti) andetitalo (peczi) andita (pecita) andethita (pecita) and modexufetto (as"
+    }
+  ]
+}

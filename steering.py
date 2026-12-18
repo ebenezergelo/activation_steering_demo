@@ -309,3 +309,122 @@ Path("outputs").mkdir(exist_ok=True)
 Path("outputs/sweep.json").write_text(
     json.dumps({"model": MODEL_ID, "concept": CONCEPT, "layer": LAYER, "question": QUESTION, "sweep": sweep}, indent=2)
 )
+
+# %% [markdown]
+# Two numbers per scale: how much of the answer is pizza, and how surprised the
+# *unsteered* model is by it (its loss per token on the steered answer).
+
+# %%
+@torch.no_grad()
+def score(alpha, vector=None, layer=None, max_new_tokens=60):
+    prompt_ids, answer_ids = generate(QUESTION, alpha, max_new_tokens, stream=False, vector=vector, layer=layer)
+    words = re.findall(r"[a-z]+", tok.decode(answer_ids[0], skip_special_tokens=True).lower())
+    share = sum(w in CONCEPT_VOCAB for w in words) / max(len(words), 1)
+    full = torch.cat([prompt_ids, answer_ids], dim=1)
+    logits = model(full).logits[0, prompt_ids.shape[1] - 1 : -1].float()
+    surprise = torch.nn.functional.cross_entropy(logits, answer_ids[0]).item()
+    return share, surprise
+
+
+dial_alphas = list(range(0, 32, 2))
+dial = [score(float(a)) for a in dial_alphas]
+shares = [100 * s for s, _ in dial]
+surprises = [x for _, x in dial]
+
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(9, 6.4), sharex=True, gridspec_kw={"hspace": 0.38})
+top.plot(dial_alphas, shares, color=ORANGE, lw=2.2, marker="o", ms=5)
+bottom.plot(dial_alphas, surprises, color=INK, lw=2.2, marker="o", ms=5)
+top.set_title(f"How much of the answer is {CONCEPT}", fontsize=12)
+top.set_ylabel(f"{CONCEPT} words, %")
+bottom.set_title("How little sense it makes", fontsize=12)
+bottom.set_ylabel("normal model's surprise\n(loss per token)")
+bottom.set_xlabel("steering scale")
+for alpha, label in zip(SWEEP, ["normal", "odd reference", f"all {CONCEPT}", "nonsense"]):
+    for ax in (top, bottom):
+        ax.axvline(alpha, color=FAINT, lw=1, ls=(0, (3, 3)), zorder=0)
+    top.annotate(label, (alpha, 1), xycoords=("data", "axes fraction"), xytext=(4, -2),
+                 textcoords="offset points", color=MUTED, fontsize=9.5, va="top")
+for ax, values in ((top, shares), (bottom, surprises)):
+    ax.grid(axis="y", color=FAINT, lw=0.6, alpha=0.6)
+    ax.set_ylim(0, max(values) * 1.22)
+show(fig, "3_dial")
+
+# %% [markdown]
+# ## 6. Why layer 10?
+#
+# Same push at every depth, scaled to each layer's typical vector length.
+# Guess first: which layers will ignore it?
+
+# %%
+for layer in [2, 6, 10, 14, 18, 22]:
+    alpha = 0.5 * neutral_acts[:, layer].norm(dim=-1).median().item()
+    answer = ask(QUESTION, alpha=alpha, vector=concept_direction(concept_acts, layer), layer=layer,
+                 max_new_tokens=40, stream=False)
+    print(f"layer {layer:2d} │ {' '.join(answer.split())[:150]}")
+
+# %% [markdown]
+# The full map: every other layer × five strengths. 60 short generations, about a
+# minute on a Mac.
+
+# %%
+grid_layers = list(range(0, N_LAYERS, 2))
+strengths = [0.25, 0.5, 0.75, 1.0, 1.5]
+pizza_grid = torch.zeros(len(grid_layers), len(strengths))
+surprise_grid = torch.zeros_like(pizza_grid)
+for i, layer in enumerate(grid_layers):
+    vec = concept_direction(concept_acts, layer)
+    norm = neutral_acts[:, layer].norm(dim=-1).median().item()
+    for j, k in enumerate(strengths):
+        pizza_grid[i, j], surprise_grid[i, j] = score(k * norm, vec, layer, max_new_tokens=40)
+    print(f"layer {layer:2d} │ " + "  ".join(f"{100 * s:3.0f}%" for s in pizza_grid[i]))
+
+fig, ax = plt.subplots(figsize=(7.5, 7))
+im = ax.imshow(100 * pizza_grid, origin="lower", aspect="auto", cmap=HEAT, vmin=0)
+for i in range(len(grid_layers)):
+    for j in range(len(strengths)):
+        if surprise_grid[i, j] > 4:
+            ax.text(j, i, "×", ha="center", va="center", color=INK, fontsize=13, alpha=0.7)
+ax.set_xticks(range(len(strengths)), [f"{k:g}×" for k in strengths])
+ax.set_yticks(range(len(grid_layers)), [str(n) for n in grid_layers])
+ax.set_xlabel("push strength, relative to the layer's typical vector length")
+ax.set_ylabel("layer")
+ax.spines[["left", "bottom"]].set_visible(False)
+ax.tick_params(length=0)
+i_used, j_used = grid_layers.index(LAYER), strengths.index(0.5)
+ax.add_patch(Rectangle((j_used - 0.5, i_used - 0.5), 1, 1, fill=False, ec=INK, lw=2.2))
+cb = fig.colorbar(im, ax=ax, fraction=0.045, pad=0.03)
+cb.set_label(f"{CONCEPT} words in the answer, %", color=MUTED)
+cb.outline.set_visible(False)
+ax.set_title("Where steering works")
+fig.text(0.125, 0.015, "□ the setting used above     × stopped making sense", color=MUTED, fontsize=9.5)
+show(fig, "4_where_it_works")
+
+# %% [markdown]
+# ## 7. Not one weight touched
+
+# %%
+assert weight_fingerprint() == WEIGHTS_BEFORE
+print(f"sha256 of all {n_params:,} weights, before and after: {WEIGHTS_BEFORE[:16]}…")
+
+# %% [markdown]
+# ## Your turn
+#
+# Five phrases in, a new direction out.
+
+# %%
+MY_WORDS = ["cats", "a fluffy kitten", "a cat purring on a sofa", "my cat", "a tabby cat chasing a mouse"]
+
+my_acts = read_activations([t.format(w) for t in TEMPLATES for w in MY_WORDS])
+my_vector = concept_direction(my_acts, LAYER)
+_ = ask("How do I prepare for a job interview?", alpha=8.0, vector=my_vector)
+
+# %% [markdown]
+# Things to try:
+#
+# - A negative `alpha`. Can you make it *avoid* pizza when you ask for a recipe?
+# - Read only the last token of each prompt instead of the mean. Does the vector still steer?
+# - Steer at layer 10 and 18 at once. More pizza, or more nonsense?
+# - A concept with no single word for it: formality, sadness, sarcasm.
+#
+# Further reading: [Activation Addition](https://arxiv.org/abs/2308.10248) (Turner et al., 2023),
+# [Contrastive Activation Addition](https://arxiv.org/abs/2312.06681) (Rimsky et al., 2024).
