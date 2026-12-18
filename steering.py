@@ -198,3 +198,114 @@ ax.set_ylabel("biggest other variation")
 ax.set_yticks([])
 ax.legend(loc="lower right", bbox_to_anchor=(1, 1.0), ncols=2, labelcolor=INK, handletextpad=0.2)
 show(fig, "1_pizza_direction")
+
+# %% [markdown]
+# ## 4. Steer
+#
+# A forward hook on one decoder layer adds `alpha * vector` to every position,
+# on every forward pass. That's the whole trick.
+
+# %%
+@contextmanager
+def steer(alpha, vector=None, layer=None):
+    vector = steering_vector if vector is None else vector
+    layer = LAYER if layer is None else layer
+
+    def hook(_module, _inputs, output):
+        if isinstance(output, tuple):  # older transformers
+            return (output[0] + alpha * vector,) + tuple(output[1:])
+        return output + alpha * vector
+
+    handle = LAYERS[layer].register_forward_hook(hook)
+    try:
+        yield
+    finally:
+        handle.remove()
+
+
+def as_chat(prompt):
+    return tok.apply_chat_template([{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True)
+
+
+@torch.no_grad()
+def generate(question, alpha=0.0, max_new_tokens=120, stream=True, vector=None, layer=None):
+    enc = tok(as_chat(question), return_tensors="pt").to(DEVICE)
+    streamer = TextStreamer(tok, skip_prompt=True, skip_special_tokens=True) if stream else None
+    with steer(alpha, vector, layer):
+        out = model.generate(
+            **enc,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,
+            repetition_penalty=1.1,
+            streamer=streamer,
+            pad_token_id=tok.eos_token_id,
+        )
+    return enc.input_ids, out[:, enc.input_ids.shape[1] :]
+
+
+def ask(question, alpha=0.0, **kwargs):
+    _, answer_ids = generate(question, alpha, **kwargs)
+    return tok.decode(answer_ids[0], skip_special_tokens=True)
+
+
+QUESTION = "How do I fix a flat tyre?"
+
+# %%
+print(f"Q: {QUESTION}\n")
+_ = ask(QUESTION, alpha=0)
+
+# %%
+ALPHA = 6.0
+print(f"Q: {QUESTION}   [steering ×{ALPHA} at layer {LAYER}]\n")
+_ = ask(QUESTION, alpha=ALPHA)
+
+# %% [markdown]
+# Same weights, same prompt: one vector of length 6, added at one layer.
+# How big is that next to `typical_norm`? Here is what it does to the very next word.
+
+# %%
+PREFIX = "To fix a flat tire, you will need a"
+
+
+@torch.no_grad()
+def next_word_probs(text, alpha, k=6):
+    ids = tok(text, return_tensors="pt").to(DEVICE)
+    with steer(alpha):
+        probs = model(**ids).logits[0, -1].float().softmax(-1).cpu()
+    top = probs.topk(k)
+    return [(tok.decode(int(i)).strip(), p.item()) for p, i in zip(top.values, top.indices)]
+
+
+fig, axes = plt.subplots(1, 3, figsize=(12, 3.8), sharex=True)
+for ax, alpha in zip(axes, [0.0, ALPHA, 2 * ALPHA]):
+    rows = next_word_probs(as_chat(QUESTION) + PREFIX, alpha)[::-1]
+    words, ps = [w for w, _ in rows], [p for _, p in rows]
+    ax.barh(words, ps, height=0.64, color=[ORANGE if w.lower() in CONCEPT_VOCAB else FAINT for w in words])
+    for y, p in enumerate(ps):
+        ax.text(p + 0.012, y, f"{p:.0%}", va="center", color=MUTED, fontsize=9.5)
+    ax.set_title("no steering" if alpha == 0 else f"scale {alpha:g}", fontsize=12)
+    ax.tick_params(axis="y", length=0, labelcolor=INK, labelsize=12)
+    ax.set_xticks([])
+    ax.spines[["left", "bottom"]].set_visible(False)
+fig.subplots_adjust(top=0.72, wspace=0.45)
+fig.text(0.01, 0.97, f"“{PREFIX} ___”", ha="left", va="top", fontsize=15, fontweight="bold")
+fig.text(0.01, 0.87, f"The model's top guesses for the next word.  Orange = {CONCEPT} words.", color=MUTED, ha="left", va="top")
+show(fig, "2_next_word")
+
+# %% [markdown]
+# ## 5. Turn it up
+#
+# Before running: what do you expect at 4× the strength?
+
+# %%
+SWEEP = [0.0, 6.0, 12.0, 24.0]
+
+sweep = []
+for alpha in SWEEP:
+    print(f"\n━━━ scale {alpha:g} ━━━")
+    sweep.append({"alpha": alpha, "answer": ask(QUESTION, alpha=alpha, max_new_tokens=80)})
+
+Path("outputs").mkdir(exist_ok=True)
+Path("outputs/sweep.json").write_text(
+    json.dumps({"model": MODEL_ID, "concept": CONCEPT, "layer": LAYER, "question": QUESTION, "sweep": sweep}, indent=2)
+)
